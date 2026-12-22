@@ -75,7 +75,9 @@ docker run --rm --read-only --cap-drop ALL \
   ghcr.io/aaronburt/pve-offsite:latest backup 101
 ```
 
-Proxmox makes a snapshot backup, then the whole archive is read back to check it. The archive stays on the backup storage and **is not sent offsite**. Nothing deletes it yet, so remove test backups yourself in the Proxmox web interface.
+Proxmox makes a snapshot backup, then the whole archive is read back to check it. It is then encrypted, uploaded and [checked again](offsite.md).
+
+Nothing deletes old backups yet, on either side. Remove test backups yourself.
 
 The backup is refused if:
 

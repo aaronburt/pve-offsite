@@ -25,6 +25,11 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Install the rclone version that the image uses
+        run: |
+          container=$(docker create "$(sed -n 's/^FROM \(.*\) AS rclone$/\1/p' Dockerfile)")
+          sudo docker cp "$container:/usr/local/bin/rclone" /usr/local/bin/rclone
+          rclone version
       - name: Check formatting
         run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - name: Check modules
@@ -69,6 +74,14 @@ jobs:
             -v "$RUNNER_TEMP/backups:/backups:ro" \
             --tmpfs /state:uid=65532,gid=65532,mode=0700 \
             pve-offsite:test check-config --offline
+      - name: Start rclone from the locked-down service
+        run: |
+          docker run --rm --read-only --cap-drop ALL --network none \
+            -v "$RUNNER_TEMP/config:/config:ro" \
+            -v "$RUNNER_TEMP/backups:/backups:ro" \
+            --tmpfs /state:uid=65532,gid=65532,mode=0700 \
+            pve-offsite:test check-config 2>&1 | tee "$RUNNER_TEMP/output" || true
+          grep "rclone lsf failed" "$RUNNER_TEMP/output"
 
   publish:
     needs: [test, build]

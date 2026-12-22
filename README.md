@@ -8,7 +8,7 @@
 Send your VMs and containers to S3 or Google Drive, encrypted before they leave your network.
 
 > [!WARNING]
-> **It can't send backups offsite yet.** Today you can create your configuration, check it against your Proxmox host, and [try a local backup](docs/proxmox.md#5-try-one-backup). Uploads come next.
+> **It doesn't run by itself yet.** Today you can create your configuration, check it, and [back up a guest offsite by hand](docs/proxmox.md#5-try-one-backup). Schedules, cleanup and reports come next. It has not been tried with a real Proxmox host, S3 or Google Drive yet.
 
 ## Before you start
 
@@ -50,7 +50,7 @@ docker run --rm --read-only --cap-drop ALL \
   ghcr.io/aaronburt/pve-offsite:latest check-config
 ```
 
-It lists every mistake with its line number, then checks your Proxmox host without changing anything. To see every setting you can use, run:
+It lists every mistake with its line number, checks your Proxmox host without changing anything, then sends one tiny encrypted test file to your offsite storage and back. To see every setting you can use, run:
 
 ```sh
 docker run --rm ghcr.io/aaronburt/pve-offsite:latest print-config
@@ -58,7 +58,8 @@ docker run --rm ghcr.io/aaronburt/pve-offsite:latest print-config
 
 ## Good to know
 
-- Checking doesn't contact your offsite storage or your webhook yet, so a wrong password there isn't noticed.
+- **Uploaded** means the backup arrived. **Verified** means it was downloaded again and matched the original exactly.
+- Your webhook isn't used or checked yet.
 - Backups go to one place, either S3 or Google Drive.
 - It won't restore backups for you, back up the Proxmox host itself, or work with clusters.
 
@@ -69,5 +70,6 @@ See [all known limits](docs/configuration.md#known-limits).
 | Page | What's in it |
 |---|---|
 | [Prepare Proxmox](docs/proxmox.md) | Storage, API token and shared folder |
+| [Uploads and verification](docs/offsite.md) | What is checked, and when |
 | [Configuration](docs/configuration.md) | Every setting, secrets, webhooks and Google Drive |
 | [Development](docs/development.md) | Tests, Docker image and versions |
