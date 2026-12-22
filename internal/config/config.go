@@ -17,6 +17,7 @@ const (
 	lowestGuestID  = 100
 	highestGuestID = 999999999
 	mostCopies     = 9999
+	rcloneProblem  = "rclone.conf:"
 )
 
 type Config struct {
@@ -110,6 +111,47 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, Problems{err.Error()}
 	}
+	config := read(root)
+	if len(root.problems) > 0 {
+		return nil, Problems(root.sorted())
+	}
+	return config, nil
+}
+
+func Check(table string, settings map[string]any) error {
+	root := newSection(&reader{}, "", map[string]any{table: settings})
+	read(root)
+	var found Problems
+	for _, p := range root.problems {
+		key, _, _ := strings.Cut(strings.TrimPrefix(p.path, table+"."), ".")
+		_, given := settings[key]
+		if p.path == rcloneProblem {
+			found = append(found, p.path+" "+p.text)
+		} else if given {
+			found = append(found, p.text)
+		}
+	}
+	if len(found) > 0 {
+		return found
+	}
+	return nil
+}
+
+func EncryptedRemotes(rcloneConfig string) ([]string, error) {
+	available, err := loadRemotes(rcloneConfig)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, name := range available.file.GetSectionList() {
+		if (&remote{remotes: available, name: name}).value("type") == "crypt" {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+func read(root *section) *Config {
 	config := &Config{
 		Proxmox:       readProxmox(root),
 		Backup:        readBackup(root),
@@ -127,10 +169,7 @@ func Load(path string) (*Config, error) {
 	config.Guests = readGuests(root, config)
 	config.Destination = readDestination(root)
 	root.finish()
-	if len(root.problems) > 0 {
-		return nil, Problems(root.sorted())
-	}
-	return config, nil
+	return config
 }
 
 func (c *Config) Warnings() []string {
@@ -375,7 +414,7 @@ func readDestination(root *section) Destination {
 		return destination
 	}
 	for _, text := range available.check(name) {
-		s.problems = append(s.problems, problem{text: "rclone.conf: " + text})
+		s.problems = append(s.problems, problem{path: rcloneProblem, text: text})
 	}
 	return destination
 }

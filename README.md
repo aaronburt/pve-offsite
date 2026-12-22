@@ -1,6 +1,6 @@
 # pve-offsite
 
-Backs up Proxmox VE guests offsite, encrypted with rclone. It is being built in stages. So far it can read your configuration and tell you what is wrong with it. **It does not make backups yet.**
+Backs up Proxmox VE guests offsite, encrypted with rclone. It is being built in stages. So far it can help you create the configuration, and check it for mistakes. **It does not make backups yet.**
 
 ## Configuration
 
@@ -15,7 +15,7 @@ The smallest working `config.toml`, also in [examples/config.toml](examples/conf
 [proxmox]
 url = "https://192.0.2.10:8006"
 token_id = "offsite@pve!backup"
-token_secret_file = "/run/secrets/pve_token"
+token_secret_file = "/config/secrets/pve_token"
 fingerprint = "00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF"
 
 [backup]
@@ -27,12 +27,46 @@ remote = "encrypted:"
 
 Replace the fingerprint with your own server's. It is shown in Proxmox under the node's System > Certificates.
 
-### Making rclone.conf
+### Creating it with questions
 
-Run `rclone config` and create two remotes: one for your storage (`s3` or `drive`), then one of type `crypt` that points at it. The result looks like this:
+Make two folders that the container's user, `65532`, can write to. Then run `setup`:
+
+```sh
+sudo install -d -o 65532 -g 65532 config state
+docker run --rm -it \
+  -v ./config:/config \
+  -v ./state:/state \
+  -v /mnt/pve-backups:/backups:ro \
+  ghcr.io/aaronburt/pve-offsite:latest setup
+```
+
+It asks for the settings that have no safe default, checks each answer, and finishes by running `check-config`. The storage questions come from rclone itself. It writes these files, readable only by user `65532`:
+
+- `config/config.toml`
+- `config/rclone.conf`, with two generated encryption passwords
+- `config/secrets/`, with one file for each secret
+
+**Keep a copy of `rclone.conf` somewhere else.** Without its two passwords the offsite backups cannot be read.
+
+Good to know:
+
+- Nothing is saved until every question is answered, and existing files are only replaced if you say yes.
+- An existing `rclone.conf` is never replaced, because that could lock you out of your backups. Setup uses the encrypted remote already in it.
+- If you keep your `config.toml` and there is no `rclone.conf`, setup asks only the storage questions. Your `config.toml` should then use `remote = "encrypted:"`.
+- Google Drive needs [your own client ID](https://rclone.org/drive/#making-your-own-client-id), and rclone on a computer with a browser. rclone shows a command to run there, and you paste the result back.
+
+### Creating it by hand
+
+`print-config` prints a `config.toml` with every setting and its default, ready to edit:
+
+```sh
+docker run --rm ghcr.io/aaronburt/pve-offsite:latest print-config > config.toml
+```
+
+Change the values under `[proxmox]` and `backup.storage`, move the file into the config folder, put each secret in the file it names, and remove `[webhook]` if you have none. You can then run `setup` to make only `rclone.conf`, or make it yourself with `rclone config`. The image includes rclone. You need two remotes, one for your storage (`s3` or `drive`) and one of type `crypt` that points at it:
 
 ```ini
-[s3]
+[storage]
 type = s3
 provider = AWS
 region = us-east-1
@@ -41,27 +75,22 @@ secret_access_key = ...
 
 [encrypted]
 type = crypt
-remote = s3:my-bucket/proxmox
+remote = storage:my-bucket/proxmox
 password = ...
 password2 = ...
 ```
-
-For Google Drive, use your own `client_id` and `client_secret`, or a service account. rclone's shared client ID is being retired.
-
-**Keep a copy of `rclone.conf` somewhere else.** Without both passwords the offsite backups cannot be read.
 
 ### Checking it
 
 ```sh
 docker run --rm --read-only --cap-drop ALL --network none \
   -v ./config:/config:ro \
-  -v ./secrets/pve_token:/run/secrets/pve_token:ro \
   -v /mnt/pve-backups:/backups:ro \
   -v ./state:/state \
   ghcr.io/aaronburt/pve-offsite:latest check-config
 ```
 
-Here `./config` holds `config.toml` and `rclone.conf`. The container runs as user `65532`, which must be able to read the config, the secret files and the backup folder, and to write to the state folder. Use `--config <path>` for a config file somewhere else.
+Here `./config` holds `config.toml`, `rclone.conf` and the secret files. The container runs as user `65532`, which must be able to read the config, the secret files and the backup folder, and to write to the state folder. Use `--config <path>` for a config file somewhere else.
 
 `check-config` lists every problem it finds, with line numbers for `config.toml`. It exits with 0 if the configuration is valid, 1 if it is not, and 2 if the command was typed wrongly. If the file is not valid TOML, only the first mistake is shown, because the rest can't be read reliably.
 
@@ -70,7 +99,7 @@ Here `./config` holds `config.toml` and `rclone.conf`. The container runs as use
 Each secret comes from a file or from an environment variable, never both:
 
 ```toml
-token_secret_file = "/run/secrets/pve_token"
+token_secret_file = "/config/secrets/pve_token"
 ```
 
 ```toml
@@ -136,14 +165,14 @@ The `[webhook]` section is optional, but without it nothing tells you when backu
 
 ```toml
 [webhook]
-url_file = "/run/secrets/webhook_url"
+url_file = "/config/secrets/webhook_url"
 heartbeat = "1h"
 
 [webhook.headers]
 Authorization = "Bearer ${WEBHOOK_TOKEN}"
 
 [webhook.header_files]
-X-Api-Key = "/run/secrets/webhook_api_key"
+X-Api-Key = "/config/secrets/webhook_api_key"
 ```
 
 Use an `https` address if the webhook is outside your own network, because `http` sends the headers unencrypted.
@@ -159,6 +188,8 @@ Use an `https` address if the webhook is outside your own network, because `http
 
 - `check-config` does not contact anything yet. It can't tell whether the Proxmox token works, a guest exists, the encryption passwords are right or the webhook answers.
 - It writes and deletes one empty file in the state folder to prove the folder is writable.
+- `setup` covers S3 with an access key and Google Drive with a browser sign-in. For anything else, such as a service account, make `rclone.conf` by hand.
+- rclone shows the storage keys as you type them during `setup`.
 - An `rclone.conf` locked with its own password is not supported.
 - A header or webhook address that mixes typed text with a variable is accepted, so a secret typed next to a `${NAME}` is not noticed.
 - Only one destination is supported.

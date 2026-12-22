@@ -22,7 +22,7 @@ func example(t *testing.T) (string, string) {
 	if err := os.WriteFile(token, []byte("marker"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	text := strings.Replace(string(data), "/run/secrets/pve_token", token, 1)
+	text := strings.Replace(string(data), "/config/secrets/pve_token", token, 1)
 	text = strings.Replace(text, "[destination]", "path = \""+dir+"\"\n\n[destination]\nrclone_config = \""+rclone+"\"", 1)
 	text += "\n[state]\npath = \"" + dir + "\"\n"
 	return filepath.Join(dir, "config.toml"), text
@@ -35,6 +35,12 @@ func TestRun(t *testing.T) {
 	}
 	broken := path + ".broken"
 	if err := os.WriteFile(broken, []byte(strings.Replace(text, "offsite-dump", "a b", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdin := os.Stdin
+	t.Cleanup(func() { os.Stdin = stdin })
+	var err error
+	if os.Stdin, err = os.Open(os.DevNull); err != nil {
 		t.Fatal(err)
 	}
 	for _, test := range []struct {
@@ -50,6 +56,10 @@ func TestRun(t *testing.T) {
 		{[]string{"check-config", "--other"}, 2, "", "Usage:"},
 		{[]string{"check-config", path}, 2, "", "Usage:"},
 		{[]string{"backup"}, 2, "", "Usage:"},
+		{[]string{"print-config"}, 0, "[proxmox]\nurl = ", ""},
+		{[]string{"print-config", "extra"}, 2, "", "Usage:"},
+		{[]string{"setup"}, 2, "", "add -it after docker run"},
+		{[]string{"setup", "extra"}, 2, "", "Usage:"},
 	} {
 		var stdout, stderr strings.Builder
 		code := run(test.args, &stdout, &stderr)

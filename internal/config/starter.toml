@@ -1,0 +1,46 @@
+[proxmox]
+url = "https://192.0.2.10:8006"
+token_id = "offsite@pve!backup"
+token_secret_file = "/config/secrets/pve_token"
+fingerprint = "00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF"
+
+[backup]
+storage = "offsite-dump"
+path = "/backups"
+schedule = "0 2 * * *"
+timezone = "UTC"
+guests = "all"
+exclude = []
+allow_suspend = false
+
+[destination]
+remote = "encrypted:"
+rclone_config = "/config/rclone.conf"
+
+[retention]
+keep_local = 1
+keep_last = 3
+keep_daily = 0
+keep_weekly = 0
+keep_monthly = 0
+prune_offsite = true
+
+[file_integrity]
+download_after_upload = false
+full_download_schedule = "0 4 * * 0"
+max_per_run = "100GiB"
+max_age = "35d"
+
+[limits]
+upload = "0"
+upload_concurrency = 4
+
+[webhook]
+url_file = "/config/secrets/webhook_url"
+heartbeat = "1h"
+
+[state]
+path = "/state"
+
+[log]
+level = "info"
