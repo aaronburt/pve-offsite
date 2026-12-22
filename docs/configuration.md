@@ -85,7 +85,11 @@ If the files are valid, `check-config` then reads from Proxmox and changes nothi
 - A `backup.path` where a backup that Proxmox lists is missing or has another size.
 - A guest in `config.toml` that isn't on the node.
 
-It warns about containers that would be skipped because they can't be snapshotted. Add `--offline` to check only the files.
+It warns about containers that would be skipped because they can't be snapshotted.
+
+Last, it checks the offsite storage. It lists the top of the encrypted remote and rejects it if anything there can't be opened with your passwords, so use a folder that holds nothing else. It then uploads one tiny encrypted file named `pve-offsite-check`, downloads it and compares it. The file stays there and is replaced by the next check.
+
+Add `--offline` to check only the files.
 
 ## Settings
 
@@ -115,7 +119,7 @@ It warns about containers that would be skipped because they can't be snapshotte
 | `file_integrity.max_per_run` | `"100GiB"` | Most to download in one run | A size, or `"0"` for no limit |
 | `file_integrity.max_age` | `"35d"` | Alert if a copy goes unchecked for longer | A duration no shorter than the longest wait between full download checks |
 | `limits.upload` | `"0"` | Upload speed limit per second | A size, or `"0"` for no limit |
-| `limits.upload_concurrency` | `4` | Parts uploaded at once | 1 to 32 |
+| `limits.upload_concurrency` | `4` | Parts uploaded at once; S3 only | 1 to 32 |
 | `webhook.url_file` or `url` | required in `[webhook]` | Where reports go | A file, or text using `${NAME}`, holding an `http` or `https` address |
 | `webhook.heartbeat` | `"1h"` | How often to report being alive | `"1m"` to `"24h"`, or `"0"` for off |
 | `webhook.headers` | none | Headers to send, such as a login | Text using `${NAME}` |
@@ -179,7 +183,8 @@ Use an `https` address if the webhook is outside your own network, because `http
 
 ## Known limits
 
-- `check-config` does not contact the offsite storage or the webhook yet. It can't tell whether the encryption passwords are right or the webhook answers.
+- The schedules, `[retention]`, `max_per_run`, `max_age` and `[webhook]` are checked but not used yet.
+- `check-config` does not contact the webhook, so it can't tell whether it answers.
 - `guests = "all"` means every guest the token can see. A guest hidden from the token is not backed up, and nothing can warn about it.
 - While the backup storage is empty, `check-config` can't confirm that `backup.path` is its folder. It warns, and the first backup settles it.
 - The local check proves that an archive is undamaged and is the kind Proxmox writes. It does not prove that the guest would restore.
@@ -191,3 +196,5 @@ Use an `https` address if the webhook is outside your own network, because `http
 - An `rclone.conf` locked with its own password is not supported.
 - A header or webhook address that mixes typed text with a variable is accepted, so a secret typed next to a `${NAME}` is not noticed.
 - Only one destination is supported.
+
+[Uploads and verification](offsite.md#known-limits) has its own list.

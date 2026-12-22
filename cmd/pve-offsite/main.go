@@ -16,6 +16,7 @@ import (
 
 	"github.com/aaronburt/pve-offsite/internal/backup"
 	"github.com/aaronburt/pve-offsite/internal/config"
+	"github.com/aaronburt/pve-offsite/internal/offsite"
 	"github.com/aaronburt/pve-offsite/internal/setup"
 )
 
@@ -24,9 +25,13 @@ const usage = `Usage:
   pve-offsite setup                           answer questions to create the configuration
   pve-offsite print-config                    print a config.toml to edit, with every default
   pve-offsite check-config [--config <path>] [--offline]
-                                              check the configuration, and Proxmox unless offline
+                                              check the configuration, and unless offline,
+                                              Proxmox and the offsite storage
   pve-offsite backup [--config <path>] <id>...
-                                              back up these guests to the Proxmox storage only
+                                              back up these guests and upload the backups
+  pve-offsite verify [--config <path>] <id>...
+                                              download the newest offsite copy of these guests
+                                              and compare it with the original
 `
 
 const configFolder = "/config"
@@ -49,7 +54,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stdout, config.Starter)
 		return 0
 	}
-	if args[0] != "check-config" && args[0] != "backup" {
+	commands := map[string]func(context.Context, *config.Config, []int, io.Writer, io.Writer) int{"backup": runBackup, "verify": runVerify}
+	command, takesGuests := commands[args[0]]
+	if args[0] != "check-config" && !takesGuests {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
@@ -58,7 +65,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.Usage = func() { fmt.Fprint(stderr, usage) }
 	path := flags.String("config", configFolder+"/config.toml", "")
 	offline := false
-	if args[0] == "check-config" {
+	if !takesGuests {
 		flags.BoolVar(&offline, "offline", false, "")
 	}
 	if err := flags.Parse(args[1:]); errors.Is(err, flag.ErrHelp) {
@@ -67,16 +74,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	ids, err := guestIDs(flags.Args())
-	if err != nil || (args[0] == "backup") != (len(ids) > 0) {
+	if err != nil || takesGuests != (len(ids) > 0) {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if args[0] == "backup" {
-		return runBackup(ctx, *path, ids, stdout, stderr)
+	if !takesGuests {
+		return checkConfig(ctx, *path, offline, stdout, stderr)
 	}
-	return checkConfig(ctx, *path, offline, stdout, stderr)
+	loaded, err := config.Load(*path)
+	if err != nil {
+		return report(*path, err, stderr)
+	}
+	return command(ctx, loaded, ids, stdout, stderr)
 }
 
 func guestIDs(args []string) ([]int, error) {
@@ -119,25 +130,44 @@ func checkConfig(ctx context.Context, path string, offline bool, stdout, stderr 
 		fmt.Fprintln(stdout, "Proxmox, the offsite storage and the webhook were not contacted.")
 		return 0
 	}
-	runner, err := backup.Prepare(ctx, loaded)
-	if err != nil {
-		return report("Proxmox", err, stderr)
+	code := 0
+	if runner, err := backup.Prepare(ctx, loaded); err != nil {
+		code = report("Proxmox", err, stderr)
+	} else {
+		warn(runner.Warnings, stdout)
+		fmt.Fprintf(stdout, "Proxmox is ready. Guests to back up on node %s: %d\n", runner.Node, len(runner.Guests))
 	}
-	warn(runner.Warnings, stdout)
-	fmt.Fprintf(stdout, "Proxmox is ready. Guests to back up on node %s: %d\n", runner.Node, len(runner.Guests))
-	fmt.Fprintln(stdout, "The offsite storage and the webhook were not contacted.")
-	return 0
+	if store, err := openStore(ctx, loaded); err != nil {
+		code = report("the offsite storage", err, stderr)
+	} else {
+		defer store.Close()
+		fmt.Fprintln(stdout, "The offsite storage is ready. A small encrypted test file was uploaded, downloaded and compared.")
+	}
+	fmt.Fprintln(stdout, "The webhook was not contacted.")
+	return code
 }
 
-func runBackup(ctx context.Context, path string, ids []int, stdout, stderr io.Writer) int {
-	loaded, err := config.Load(path)
+func openStore(ctx context.Context, loaded *config.Config) (*offsite.Store, error) {
+	store, err := offsite.Open(loaded)
 	if err != nil {
-		return report(path, err, stderr)
+		return nil, err
 	}
+	if err := store.Check(ctx); err != nil {
+		return nil, errors.Join(err, store.Close())
+	}
+	return store, nil
+}
+
+func runBackup(ctx context.Context, loaded *config.Config, ids []int, stdout, stderr io.Writer) int {
 	runner, err := backup.Prepare(ctx, loaded)
 	if err != nil {
 		return report("Proxmox", err, stderr)
 	}
+	store, err := openStore(ctx, loaded)
+	if err != nil {
+		return report("the offsite storage", err, stderr)
+	}
+	defer store.Close()
 	code := 0
 	for _, id := range ids {
 		position := slices.IndexFunc(runner.Guests, func(guest backup.Guest) bool { return guest.ID == id })
@@ -156,9 +186,53 @@ func runBackup(ctx context.Context, path string, ids []int, stdout, stderr io.Wr
 		for _, note := range archive.Notes {
 			fmt.Fprintf(stdout, "Guest %d: Proxmox noted: %s\n", id, note)
 		}
-		fmt.Fprintf(stdout, "Guest %d: local copy checked, not offsite: %s (%d bytes, SHA-256 %s)\n", id, archive.Path, archive.Size, archive.SHA256)
+		fmt.Fprintf(stdout, "Guest %d: local copy checked: %s (%d bytes, SHA-256 %s)\n", id, archive.Path, archive.Size, archive.SHA256)
+		fmt.Fprintf(stdout, "Guest %d: uploading\n", id)
+		uploaded, err := store.Upload(ctx, archive)
+		if uploaded == nil {
+			fmt.Fprintf(stderr, "Guest %d: not offsite: %s\n", id, err)
+			code = 1
+			continue
+		}
+		if err == nil && uploaded.Verified.IsZero() {
+			fmt.Fprintf(stdout, "Guest %d: uploaded, not verified yet: %s\n", id, uploaded.Location)
+			continue
+		}
+		code = max(code, reportVerified(uploaded, err, stdout, stderr))
 	}
 	return code
+}
+
+func runVerify(ctx context.Context, loaded *config.Config, ids []int, stdout, stderr io.Writer) int {
+	store, err := offsite.Open(loaded)
+	if err != nil {
+		return report("the offsite storage", err, stderr)
+	}
+	defer store.Close()
+	code := 0
+	for _, id := range ids {
+		copies, err := store.Copies(id)
+		if err == nil && len(copies) == 0 {
+			err = errors.New("no upload is recorded for this guest")
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "Guest %d: nothing to verify: %s\n", id, err)
+			code = 1
+			continue
+		}
+		fmt.Fprintf(stdout, "Guest %d: downloading %s\n", id, copies[0].Location)
+		code = max(code, reportVerified(copies[0], store.Verify(ctx, copies[0]), stdout, stderr))
+	}
+	return code
+}
+
+func reportVerified(record *offsite.Copy, err error, stdout, stderr io.Writer) int {
+	if err != nil {
+		fmt.Fprintf(stderr, "Guest %d: not verified: %s\n", record.Guest, err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Guest %d: verified by a full download: %s\n", record.Guest, record.Location)
+	return 0
 }
 
 func warn(warnings []string, stdout io.Writer) {

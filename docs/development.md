@@ -4,7 +4,7 @@
 go test ./...
 ```
 
-The tests never contact a real host. They use the small stand-in for the Proxmox API in `internal/fakeproxmox`.
+The tests never contact a real host or storage. They use the small stand-in for the Proxmox API in `internal/fakeproxmox`, and the real rclone with a second folder on the same machine as the storage. Tests that need rclone are skipped if it isn't installed, except in GitHub Actions, which installs the version named in the `Dockerfile`.
 
 The code has no comments, and a test fails if any are added to Go, YAML, TOML, shell, rclone config or Docker files. Directives such as `//go:embed` are allowed. `go.mod` is left out because Go writes its own markers there.
 
