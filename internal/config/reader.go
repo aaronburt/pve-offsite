@@ -21,6 +21,7 @@ var variable = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
 type problem struct {
 	line int
+	path string
 	text string
 }
 
@@ -100,7 +101,7 @@ func (r *reader) reject(path, format string, args ...any) {
 	for at := path; line == 0 && at != ""; at = at[:max(0, strings.LastIndexAny(at, ".["))] {
 		line = r.lines[at]
 	}
-	r.problems = append(r.problems, problem{line, path + " " + fmt.Sprintf(format, args...)})
+	r.problems = append(r.problems, problem{line, path, fmt.Sprintf(format, args...)})
 }
 
 func (r *reader) sorted() []string {
@@ -115,11 +116,11 @@ func (r *reader) sorted() []string {
 	})
 	var texts []string
 	for _, p := range r.problems {
-		if p.line == 0 {
-			texts = append(texts, p.text)
-		} else {
-			texts = append(texts, fmt.Sprintf("line %d: %s", p.line, p.text))
+		text := p.path + " " + p.text
+		if p.line > 0 {
+			text = fmt.Sprintf("line %d: %s", p.line, text)
 		}
+		texts = append(texts, text)
 	}
 	return texts
 }

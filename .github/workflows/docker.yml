@@ -57,14 +57,15 @@ jobs:
         run: |
           test "$(docker image inspect --format '{{.Config.User}}' pve-offsite:test)" = "65532:65532"
           test "$(docker run --rm --read-only --cap-drop ALL --network none pve-offsite:test)" = "pve-offsite test"
+      - name: Run the included rclone
+        run: docker run --rm --read-only --cap-drop ALL --network none --entrypoint rclone pve-offsite:test version
       - name: Check the example config locked down
         run: |
-          mkdir -p "$RUNNER_TEMP/config" "$RUNNER_TEMP/backups"
+          mkdir -p "$RUNNER_TEMP/config/secrets" "$RUNNER_TEMP/backups"
           cp examples/config.toml internal/config/testdata/rclone.conf "$RUNNER_TEMP/config/"
-          echo example > "$RUNNER_TEMP/pve_token"
+          echo example > "$RUNNER_TEMP/config/secrets/pve_token"
           docker run --rm --read-only --cap-drop ALL --network none \
             -v "$RUNNER_TEMP/config:/config:ro" \
-            -v "$RUNNER_TEMP/pve_token:/run/secrets/pve_token:ro" \
             -v "$RUNNER_TEMP/backups:/backups:ro" \
             --tmpfs /state:uid=65532,gid=65532,mode=0700 \
             pve-offsite:test check-config

@@ -7,13 +7,20 @@ import (
 	"io"
 	"os"
 
+	"golang.org/x/term"
+
 	"github.com/aaronburt/pve-offsite/internal/config"
+	"github.com/aaronburt/pve-offsite/internal/setup"
 )
 
 const usage = `Usage:
   pve-offsite                                 print the version
+  pve-offsite setup                           answer questions to create the configuration
+  pve-offsite print-config                    print a config.toml to edit, with every default
   pve-offsite check-config [--config <path>]  check the configuration
 `
+
+const configFolder = "/config"
 
 var version = "dev"
 
@@ -26,6 +33,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "pve-offsite "+version)
 		return 0
 	}
+	if args[0] == "setup" && len(args) == 1 {
+		return runSetup(stdout, stderr)
+	}
+	if args[0] == "print-config" && len(args) == 1 {
+		fmt.Fprint(stdout, config.Starter)
+		return 0
+	}
 	if args[0] != "check-config" {
 		fmt.Fprint(stderr, usage)
 		return 2
@@ -33,7 +47,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("check-config", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() { fmt.Fprint(stderr, usage) }
-	path := flags.String("config", "/config/config.toml", "")
+	path := flags.String("config", configFolder+"/config.toml", "")
 	if err := flags.Parse(args[1:]); errors.Is(err, flag.ErrHelp) {
 		return 0
 	} else if err != nil {
@@ -44,6 +58,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	return checkConfig(*path, stdout, stderr)
+}
+
+func runSetup(stdout, stderr io.Writer) int {
+	input := int(os.Stdin.Fd())
+	if !term.IsTerminal(input) {
+		fmt.Fprintln(stderr, "setup asks questions, so it needs a terminal. With Docker, add -it after docker run.")
+		return 2
+	}
+	terminal := setup.Terminal{In: os.Stdin, Out: stdout, ReadHidden: func() (string, error) {
+		text, err := term.ReadPassword(input)
+		return string(text), err
+	}}
+	if err := setup.Run(configFolder, terminal); err != nil {
+		fmt.Fprintf(stderr, "\n%s\n", err)
+		return 1
+	}
+	return checkConfig(configFolder+"/config.toml", stdout, stderr)
 }
 
 func checkConfig(path string, stdout, stderr io.Writer) int {

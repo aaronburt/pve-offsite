@@ -259,6 +259,52 @@ func TestDefaults(t *testing.T) {
 	}
 }
 
+func TestStarterShowsTheDefaults(t *testing.T) {
+	dir := setUp(t)
+	placed := strings.NewReplacer(
+		"/config/secrets/pve_token", dir+"/token",
+		"/config/secrets/webhook_url", dir+"/webhook",
+		"/config/rclone.conf", dir+"/rclone.conf",
+		`"/backups"`, `"`+dir+`/backups"`,
+		`"/state"`, `"`+dir+`/state"`,
+	)
+	starter, err := load(t, dir, placed.Replace(Starter))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults, err := load(t, dir, minimalConfig+"\n[webhook]\nurl_file = \"DIR/webhook\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults.Proxmox = starter.Proxmox
+	if !reflect.DeepEqual(starter, defaults) {
+		t.Errorf("the starter gives\n%+v\nbut the defaults are\n%+v", *starter, *defaults)
+	}
+}
+
+func TestCheckLooksOnlyAtTheGivenSettings(t *testing.T) {
+	dir := setUp(t)
+	for _, test := range []struct {
+		table    string
+		settings map[string]any
+		want     string
+	}{
+		{"proxmox", map[string]any{"url": "https://192.0.2.10:8006"}, ""},
+		{"proxmox", map[string]any{"url": "marker"}, "must be an https address"},
+		{"proxmox", map[string]any{"token_secret_file": dir + "/two_lines"}, "must hold only the token secret"},
+		{"webhook", map[string]any{"header_files": map[string]any{"X-Key": dir + "/two_lines"}}, "must hold a single line"},
+		{"destination", map[string]any{"remote": "encrypted:", "rclone_config": dir + "/rclone.conf"}, ""},
+		{"destination", map[string]any{"remote": "s3:", "rclone_config": dir + "/rclone.conf"}, "rclone.conf: [s3] is not encrypted"},
+	} {
+		err := Check(test.table, test.settings)
+		if test.want != "" {
+			expect(t, err, test.want)
+		} else if err != nil {
+			t.Errorf("%s %v: %s", test.table, test.settings, err)
+		}
+	}
+}
+
 func TestEmptyConfigNamesEverythingRequired(t *testing.T) {
 	_, err := load(t, setUp(t), "")
 	expect(t, err,
