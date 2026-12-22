@@ -72,8 +72,8 @@ func TestRun(t *testing.T) {
 	}
 }
 
-func TestReadmeShowsTheExample(t *testing.T) {
-	readme, err := os.ReadFile("../../README.md")
+func TestDocsShowTheExample(t *testing.T) {
+	docs, err := os.ReadFile("../../docs/configuration.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestReadmeShowsTheExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(readme), "```toml\n"+string(config)+"```") {
-		t.Error("README.md does not contain examples/config.toml word for word")
+	if !strings.Contains(string(docs), "```toml\n"+string(config)+"```") {
+		t.Error("docs/configuration.md does not contain examples/config.toml word for word")
 	}
 }
