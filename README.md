@@ -66,7 +66,7 @@ See [all known limits](docs/configuration.md#known-limits).
 
 ## More
 
-| | |
+| Page | What's in it |
 |---|---|
 | [Prepare Proxmox](docs/proxmox.md) | Storage, API token and shared folder |
 | [Configuration](docs/configuration.md) | Every setting, secrets, webhooks and Google Drive |
