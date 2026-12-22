@@ -41,10 +41,23 @@ type inspection struct {
 	*Runner
 	settings *config.Config
 	problems config.Problems
+	absent   func(string, ...any)
 }
 
 func Prepare(ctx context.Context, settings *config.Config) (*Runner, error) {
-	i := &inspection{settings: settings, Runner: &Runner{
+	i := inspect(settings)
+	i.absent = i.reject
+	return i.run(ctx)
+}
+
+func Refresh(ctx context.Context, settings *config.Config) (*Runner, error) {
+	i := inspect(settings)
+	i.absent = i.warn
+	return i.run(ctx)
+}
+
+func inspect(settings *config.Config) *inspection {
+	return &inspection{settings: settings, Runner: &Runner{
 		client:   proxmox.New(settings.Proxmox),
 		storage:  settings.Backup.Storage,
 		folder:   settings.Backup.Path,
@@ -52,6 +65,9 @@ func Prepare(ctx context.Context, settings *config.Config) (*Runner, error) {
 		patience: 30 * time.Minute,
 		arrival:  2 * time.Minute,
 	}}
+}
+
+func (i *inspection) run(ctx context.Context) (*Runner, error) {
 	if err := i.chooseNode(ctx); err != nil {
 		return nil, err
 	}
@@ -161,7 +177,7 @@ func (i *inspection) chooseGuests(ctx context.Context) error {
 	}{{"backup.guests", wanted.Guests}, {"backup.exclude", wanted.Exclude}, {"a [[guest]] section", overridden}} {
 		for _, id := range list.ids {
 			if !exists(id) {
-				i.reject("%s names guest %d, which is not on node %s or needs %s on /vms/%d", list.name, id, i.Node, auditRight, id)
+				i.absent("%s names guest %d, which is not on node %s or needs %s on /vms/%d", list.name, id, i.Node, auditRight, id)
 			}
 		}
 	}

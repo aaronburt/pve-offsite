@@ -28,16 +28,31 @@ const (
 var undecryptable = regexp.MustCompile(`failed to authenticate decrypted block|truncated block header|not an encrypted file|too short to be encrypted`)
 
 type Store struct {
+	Now     func() time.Time
 	remote  string
 	config  string
 	records string
 	options []string
 	always  bool
+	prune   bool
+	zone    *time.Location
 }
 
 type meter struct {
 	hash.Hash
 	size int64
+}
+
+type interruptible struct {
+	ctx    context.Context
+	source io.Reader
+}
+
+func (i *interruptible) Read(buffer []byte) (int, error) {
+	if err := i.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return i.source.Read(buffer)
 }
 
 func (m *meter) Write(data []byte) (int, error) {
@@ -55,12 +70,19 @@ func Open(settings *config.Config) (*Store, error) {
 		options = append(options, "--bwlimit", fmt.Sprintf("%dB:off", limit))
 	}
 	return &Store{
+		Now:     time.Now,
 		remote:  settings.Destination.Remote,
 		config:  private,
-		records: filepath.Join(settings.StatePath, "copies"),
+		records: RecordsFolder(settings),
 		options: options,
 		always:  settings.FileIntegrity.DownloadAfterUpload,
+		prune:   settings.Retention.PruneOffsite,
+		zone:    settings.Backup.Location,
 	}, nil
+}
+
+func RecordsFolder(settings *config.Config) string {
+	return filepath.Join(settings.StatePath, "copies")
 }
 
 func (s *Store) Close() error {
@@ -77,6 +99,11 @@ func (s *Store) Check(ctx context.Context) error {
 		return fmt.Errorf("%s can't be listed, or holds files that its passwords can't open: %w", root, err)
 	}
 	marker := filepath.Join(filepath.Dir(s.config), markerName)
+	if s.prune {
+		if err := s.rclone(ctx, io.Discard, "deletefile", root+markerName); err != nil && !errors.Is(err, errMissing) {
+			return fmt.Errorf("files can't be deleted from %s; allow that, or set retention.prune_offsite = false if the storage expires old backups itself: %w", root, err)
+		}
+	}
 	text := "pve-offsite wrote this test file at " + time.Now().UTC().Format(time.RFC3339Nano) + "\n"
 	if err := os.WriteFile(marker, []byte(text), 0o600); err != nil {
 		return err
@@ -94,17 +121,29 @@ func (s *Store) Check(ctx context.Context) error {
 	return nil
 }
 
-func (s *Store) Upload(ctx context.Context, archive *backup.Archive) (*Copy, error) {
+func (s *Store) folder(guest int) string {
 	folder := s.remote
 	if !strings.HasSuffix(folder, ":") {
 		folder = strings.TrimRight(folder, "/") + "/"
 	}
-	folder += strconv.Itoa(archive.Guest)
+	return folder + strconv.Itoa(guest)
+}
+
+func (s *Store) Upload(ctx context.Context, archive *backup.Archive) (*Copy, error) {
+	record, err := s.Add(archive)
+	if err != nil {
+		return nil, err
+	}
+	return s.Send(ctx, record, archive.Path)
+}
+
+func (s *Store) Add(archive *backup.Archive) (*Copy, error) {
 	name := filepath.Base(archive.Path)
 	record := &Copy{
 		Guest:    archive.Guest,
+		Identity: archive.Identity,
 		Name:     name,
-		Location: folder + "/" + name,
+		Location: s.folder(archive.Guest) + "/" + name,
 		Size:     archive.Size,
 		SHA256:   archive.SHA256,
 		Created:  archive.Created.UTC(),
@@ -112,10 +151,32 @@ func (s *Store) Upload(ctx context.Context, archive *backup.Archive) (*Copy, err
 	if err := s.save(record); err != nil {
 		return nil, fmt.Errorf("the SHA-256 can't be saved, so nothing was uploaded: %w", err)
 	}
-	if err := s.send(ctx, archive.Path, folder, "--immutable"); err != nil {
+	return record, nil
+}
+
+func (s *Store) Resume(ctx context.Context, record *Copy, path string) (*Copy, error) {
+	file, err := os.Open(path)
+	if err != nil {
 		return nil, err
 	}
-	record.Uploaded = time.Now().UTC()
+	defer file.Close()
+	content := &meter{Hash: sha256.New()}
+	if _, err := io.Copy(content, &interruptible{ctx, file}); err != nil {
+		return nil, err
+	}
+	if digest := hex.EncodeToString(content.Sum(nil)); content.size != record.Size || digest != record.SHA256 {
+		record.Damaged = true
+		return nil, errors.Join(fmt.Errorf("the local copy %s changed after it was checked, so it was not uploaded", path), s.save(record))
+	}
+	record.Location = s.folder(record.Guest) + "/" + record.Name
+	return s.Send(ctx, record, path)
+}
+
+func (s *Store) Send(ctx context.Context, record *Copy, path string) (*Copy, error) {
+	if err := s.send(ctx, path, s.folder(record.Guest), "--immutable"); err != nil {
+		return nil, err
+	}
+	record.Uploaded = s.Now().UTC()
 	if err := s.save(record); err != nil {
 		return nil, fmt.Errorf("the upload finished, but can't be recorded: %w", err)
 	}
@@ -140,7 +201,7 @@ func (s *Store) Verify(ctx context.Context, record *Copy) error {
 	record.Damaged = err != nil
 	record.Verified = time.Time{}
 	if err == nil {
-		record.Verified = time.Now().UTC()
+		record.Verified = s.Now().UTC()
 	}
 	if saving := s.save(record); saving != nil {
 		return errors.Join(err, fmt.Errorf("the result of the check can't be saved: %w", saving))

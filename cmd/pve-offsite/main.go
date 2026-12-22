@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"slices"
@@ -17,7 +18,9 @@ import (
 	"github.com/aaronburt/pve-offsite/internal/backup"
 	"github.com/aaronburt/pve-offsite/internal/config"
 	"github.com/aaronburt/pve-offsite/internal/offsite"
+	"github.com/aaronburt/pve-offsite/internal/service"
 	"github.com/aaronburt/pve-offsite/internal/setup"
+	"github.com/aaronburt/pve-offsite/internal/webhook"
 )
 
 const usage = `Usage:
@@ -27,6 +30,8 @@ const usage = `Usage:
   pve-offsite check-config [--config <path>] [--offline]
                                               check the configuration, and unless offline,
                                               Proxmox and the offsite storage
+  pve-offsite run [--config <path>]           back up, verify and clean up on schedule until
+                                              stopped
   pve-offsite backup [--config <path>] <id>...
                                               back up these guests and upload the backups
   pve-offsite verify [--config <path>] <id>...
@@ -54,9 +59,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stdout, config.Starter)
 		return 0
 	}
-	commands := map[string]func(context.Context, *config.Config, []int, io.Writer, io.Writer) int{"backup": runBackup, "verify": runVerify}
-	command, takesGuests := commands[args[0]]
-	if args[0] != "check-config" && !takesGuests {
+	commands := map[string]func(context.Context, *config.Config, []int, io.Writer, io.Writer) int{"backup": runBackup, "verify": runVerify, "run": runService}
+	command, found := commands[args[0]]
+	takesGuests := found && args[0] != "run"
+	if args[0] != "check-config" && !found {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
@@ -65,7 +71,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.Usage = func() { fmt.Fprint(stderr, usage) }
 	path := flags.String("config", configFolder+"/config.toml", "")
 	offline := false
-	if !takesGuests {
+	if !found {
 		flags.BoolVar(&offline, "offline", false, "")
 	}
 	if err := flags.Parse(args[1:]); errors.Is(err, flag.ErrHelp) {
@@ -80,14 +86,34 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if !takesGuests {
+	if !found {
 		return checkConfig(ctx, *path, offline, stdout, stderr)
 	}
 	loaded, err := config.Load(*path)
 	if err != nil {
 		return report(*path, err, stderr)
 	}
+	if takesGuests {
+		unlock, err := service.Lock(ctx, loaded.StatePath, func() {
+			fmt.Fprintln(stdout, "Waiting for another pve-offsite to finish what it is doing.")
+		})
+		if err != nil {
+			return report("the state folder", err, stderr)
+		}
+		defer unlock()
+	}
 	return command(ctx, loaded, ids, stdout, stderr)
+}
+
+func runService(ctx context.Context, loaded *config.Config, _ []int, stdout, stderr io.Writer) int {
+	store, err := offsite.Open(loaded)
+	if err != nil {
+		return report("the offsite storage", err, stderr)
+	}
+	defer store.Close()
+	log := slog.New(slog.NewTextHandler(stdout, &slog.HandlerOptions{Level: loaded.LogLevel}))
+	service.New(loaded, store, version, log).Run(ctx)
+	return 0
 }
 
 func guestIDs(args []string) ([]int, error) {
@@ -143,7 +169,12 @@ func checkConfig(ctx context.Context, path string, offline bool, stdout, stderr 
 		defer store.Close()
 		fmt.Fprintln(stdout, "The offsite storage is ready. A small encrypted test file was uploaded, downloaded and compared.")
 	}
-	fmt.Fprintln(stdout, "The webhook was not contacted.")
+	test := webhook.Report{Event: webhook.Test, Message: "This is a test report from check-config."}
+	if err := webhook.New(loaded.Webhook, version).Send(ctx, test); err != nil {
+		code = report("the webhook", err, stderr)
+	} else if loaded.Webhook != nil {
+		fmt.Fprintln(stdout, "The webhook accepted a test report.")
+	}
 	return code
 }
 

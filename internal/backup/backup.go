@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,7 +15,10 @@ import (
 	"github.com/aaronburt/pve-offsite/internal/proxmox"
 )
 
-const needsPause = "it can't be snapshotted, so a backup would pause it; set allow_suspend = true to permit that"
+const (
+	needsPause = "it can't be snapshotted, so a backup would pause it; set allow_suspend = true to permit that"
+	label      = "pve-offsite"
+)
 
 var (
 	failureLine = regexp.MustCompile(`^ERROR: (.+)`)
@@ -23,13 +27,21 @@ var (
 )
 
 type Archive struct {
-	Guest   int
-	Volume  string
-	Path    string
-	Size    int64
-	SHA256  string
-	Created time.Time
-	Notes   []string
+	Guest    int
+	Identity string
+	Volume   string
+	Path     string
+	Size     int64
+	SHA256   string
+	Created  time.Time
+	Notes    []string
+}
+
+type Local struct {
+	Name     string
+	Identity string
+	volume   string
+	created  int64
 }
 
 func (r *Runner) Backup(ctx context.Context, guest Guest) (*Archive, error) {
@@ -47,7 +59,11 @@ func (r *Runner) Backup(ctx context.Context, guest Guest) (*Archive, error) {
 	if err := r.checkSpace(ctx, earlier); err != nil {
 		return nil, err
 	}
-	task, err := r.client.StartBackup(ctx, r.Node, r.storage, guest.ID)
+	identity, err := r.client.Identity(ctx, guest.ID)
+	if err != nil {
+		return nil, err
+	}
+	task, err := r.client.StartBackup(ctx, r.Node, r.storage, guest.ID, strings.TrimSpace(label+" "+identity))
 	var refused *proxmox.Refusal
 	if err != nil && !errors.As(err, &refused) {
 		return nil, fmt.Errorf("Proxmox did not confirm the backup, so it may be running anyway: %w", err)
@@ -75,11 +91,12 @@ func (r *Runner) Backup(ctx context.Context, guest Guest) (*Archive, error) {
 		return nil, err
 	}
 	archive := &Archive{
-		Guest:   guest.ID,
-		Volume:  created.Volume,
-		Path:    filepath.Join(r.folder, created.Name),
-		Size:    created.Size,
-		Created: time.Unix(created.Created, 0),
+		Guest:    guest.ID,
+		Identity: identity,
+		Volume:   created.Volume,
+		Path:     filepath.Join(r.folder, created.Name),
+		Size:     created.Size,
+		Created:  time.Unix(created.Created, 0),
 	}
 	for _, line := range log {
 		if noteworthy.MatchString(line) {
@@ -89,11 +106,38 @@ func (r *Runner) Backup(ctx context.Context, guest Guest) (*Archive, error) {
 	if err := r.keepTrying(ctx, r.arrival, func() error { return arrived(archive) }); err != nil {
 		return nil, err
 	}
-	archive.SHA256, err = inspect(ctx, archive.Path, archive.Size, guest.Kind)
+	archive.SHA256, err = examine(ctx, archive.Path, archive.Size, guest.Kind)
 	if err != nil {
 		return nil, fmt.Errorf("the archive %s failed its check: %w", archive.Path, err)
 	}
 	return archive, nil
+}
+
+func (r *Runner) Locals(ctx context.Context, guest int) ([]Local, error) {
+	listed, err := r.client.Archives(ctx, r.Node, r.storage, guest)
+	var locals []Local
+	for _, archive := range listed {
+		mark, identity, _ := strings.Cut(archive.Note, " ")
+		if mark == label && !archive.Protected {
+			locals = append(locals, Local{archive.Name, identity, archive.Volume, archive.Created})
+		}
+	}
+	slices.SortFunc(locals, func(a, b Local) int {
+		return cmp.Or(cmp.Compare(b.created, a.created), cmp.Compare(b.Name, a.Name))
+	})
+	return locals, err
+}
+
+func (r *Runner) Delete(ctx context.Context, local Local) error {
+	task, err := r.client.DeleteArchive(ctx, r.Node, r.storage, local.volume)
+	if err != nil || task == "" {
+		return err
+	}
+	result, err := r.wait(ctx, task)
+	if err == nil && result != "OK" && !strings.HasPrefix(result, "WARNINGS") {
+		err = fmt.Errorf("deleting it failed in Proxmox: %s", result)
+	}
+	return err
 }
 
 func (r *Runner) wouldPause(ctx context.Context, guest Guest) (bool, error) {
@@ -132,13 +176,13 @@ func (r *Runner) wait(ctx context.Context, id string) (string, error) {
 			return err
 		})
 		if err != nil {
-			return "", fmt.Errorf("lost track of the backup, which Proxmox may still finish: %w", err)
+			return "", fmt.Errorf("lost track of the task, which Proxmox may still finish: %w", err)
 		}
 		if !task.Running {
 			return task.Result, nil
 		}
 		if err := pause(ctx, r.interval); err != nil {
-			return "", fmt.Errorf("stopped waiting for the backup, which Proxmox will still finish: %w", err)
+			return "", fmt.Errorf("stopped waiting for the task, which Proxmox will still finish: %w", err)
 		}
 	}
 }

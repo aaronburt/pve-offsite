@@ -87,7 +87,11 @@ If the files are valid, `check-config` then reads from Proxmox and changes nothi
 
 It warns about containers that would be skipped because they can't be snapshotted.
 
-Last, it checks the offsite storage. It lists the top of the encrypted remote and rejects it if anything there can't be opened with your passwords, so use a folder that holds nothing else. It then uploads one tiny encrypted file named `pve-offsite-check`, downloads it and compares it. The file stays there and is replaced by the next check.
+Last, it checks the offsite storage. It lists the top of the encrypted remote and rejects it if anything there can't be opened with your passwords, so use a folder that holds nothing else. It then uploads one tiny encrypted file named `pve-offsite-check`, downloads it and compares it. The file stays there and is replaced by the next check. If `prune_offsite` is on, it also makes sure that files can be deleted.
+
+If you have a webhook, it gets one report with the event `test`.
+
+`run` makes the same Proxmox and storage checks before its first backup. If one fails, it sends a report and tries again every 15 minutes. A mistake in the files makes it stop at once.
 
 Add `--offline` to check only the files.
 
@@ -112,12 +116,12 @@ Add `--offline` to check only the files.
 | `destination.rclone_config` | `/config/rclone.conf` | Where `rclone.conf` is mounted | A readable file |
 | `retention.keep_local` | `1` | Local copies to keep per guest | 1 to 9999 |
 | `retention.keep_last` | `3` | Newest offsite copies to keep per guest | 1 to 9999 |
-| `retention.keep_daily`, `keep_weekly`, `keep_monthly` | `0` | Older offsite copies to keep per guest | 0 to 9999 |
+| `retention.keep_daily`, `keep_weekly`, `keep_monthly` | `0` | [Older offsite copies](offsite.md#cleaning-up) to keep per guest | 0 to 9999 |
 | `retention.prune_offsite` | `true` | Delete old offsite copies; use `false` if the storage expires them itself | `true` or `false` |
 | `file_integrity.download_after_upload` | `false` | Download and check every upload straight away | `true` or `false` |
 | `file_integrity.full_download_schedule` | `0 4 * * 0` | When full download checks run | Five-field cron line |
 | `file_integrity.max_per_run` | `"100GiB"` | Most to download in one run | A size, or `"0"` for no limit |
-| `file_integrity.max_age` | `"35d"` | Alert if a copy goes unchecked for longer | A duration no shorter than the longest wait between full download checks |
+| `file_integrity.max_age` | `"35d"` | Report a copy that goes unverified for longer, and verify copies again after half this time | A duration no shorter than the longest wait between full download checks |
 | `limits.upload` | `"0"` | Upload speed limit per second | A size, or `"0"` for no limit |
 | `limits.upload_concurrency` | `4` | Parts uploaded at once; S3 only | 1 to 32 |
 | `webhook.url_file` or `url` | required in `[webhook]` | Where reports go | A file, or text using `${NAME}`, holding an `http` or `https` address |
@@ -172,7 +176,39 @@ Authorization = "Bearer ${WEBHOOK_TOKEN}"
 X-Api-Key = "/config/secrets/webhook_api_key"
 ```
 
-Use an `https` address if the webhook is outside your own network, because `http` sends the headers unencrypted.
+Use an `https` address if the webhook is outside your own network, because `http` sends the headers unencrypted. Redirects are not followed, so your headers can't be passed on to another address.
+
+Each report is a `POST` with a small JSON body:
+
+```json
+{
+  "event": "uploaded",
+  "time": "2026-12-22T02:14:09Z",
+  "version": "0.6",
+  "message": "Guest 101: uploaded, not verified yet",
+  "guest": 101,
+  "archive": "vzdump-qemu-101-2026_12_22-02_00_00.vma.zst",
+  "size": 5368709120,
+  "sha256": "..."
+}
+```
+
+| `event` | Sent when |
+|---|---|
+| `started` | The service started and its checks passed |
+| `uploaded` | A backup is offsite, but not verified |
+| `verified` | A full download matched the original |
+| `failed` | A backup, upload, full download, cleanup or check failed |
+| `warning` | Something needs a look, such as a skipped guest or a job that has run for 12 hours |
+| `heartbeat` | Every `webhook.heartbeat`, to show that the service is alive |
+| `test` | You ran `check-config` |
+
+`notes` lists what Proxmox logged about a backup, such as disks it left out. A heartbeat has a `status` with `last_uploaded`, `last_verified`, `next_backup`, the current `job` and when it started, and every open problem and warning.
+
+- **Alert on three things:** a `failed` event, a heartbeat with `problems`, and no heartbeat for a while. The service can't tell you that it has died.
+- **A monitor that only counts messages**, such as a plain ping address, takes a `failed` report as a sign of life. Use something that reads the JSON.
+- **A report that can't be delivered** is tried three times, then only logged. Its problem stays in the heartbeats until it is solved.
+- **Problems that are tried again by themselves**, such as an upload, are reported once and not on every try.
 
 ## What rclone.conf must have
 
@@ -183,13 +219,12 @@ Use an `https` address if the webhook is outside your own network, because `http
 
 ## Known limits
 
-- The schedules, `[retention]`, `max_per_run`, `max_age` and `[webhook]` are checked but not used yet.
-- `check-config` does not contact the webhook, so it can't tell whether it answers.
-- `guests = "all"` means every guest the token can see. A guest hidden from the token is not backed up, and nothing can warn about it.
+- `guests = "all"` means every guest the token can see. A guest hidden from the token is not backed up. You get a warning only if the service has seen it before.
+- A schedule between the clock times that are skipped when summer time starts does not run that day. `UTC` has no such gap.
 - While the backup storage is empty, `check-config` can't confirm that `backup.path` is its folder. It warns, and the first backup settles it.
 - The local check proves that an archive is undamaged and is the kind Proxmox writes. It does not prove that the guest would restore.
-- Disks and mount points that Proxmox leaves out, such as bind mounts, are not in the backup. `backup` repeats what Proxmox logged about them.
-- There is no time limit on a backup that Proxmox reports as still running. If the service is stopped, Proxmox finishes the backup by itself.
+- Disks and mount points that Proxmox leaves out, such as bind mounts, are not in the backup. Reports repeat what Proxmox logged about them.
+- There is no time limit on a backup that Proxmox reports as still running, but you get a warning after 12 hours. If the service is stopped, Proxmox finishes the backup by itself.
 - `check-config` writes and deletes one empty file in the state folder to prove the folder is writable.
 - `setup` covers S3 with an access key and Google Drive with a browser sign-in. For anything else, such as a service account, make `rclone.conf` by hand.
 - rclone shows the storage keys as you type them during `setup`.
@@ -197,4 +232,4 @@ Use an `https` address if the webhook is outside your own network, because `http
 - A header or webhook address that mixes typed text with a variable is accepted, so a secret typed next to a `${NAME}` is not noticed.
 - Only one destination is supported.
 
-[Uploads and verification](offsite.md#known-limits) has its own list.
+[Uploads, verification and cleanup](offsite.md#known-limits) has its own list.

@@ -47,10 +47,12 @@ type Storage struct {
 }
 
 type Archive struct {
-	Volume  string
-	Name    string
-	Size    int64
-	Created int64
+	Volume    string
+	Name      string
+	Size      int64
+	Created   int64
+	Note      string
+	Protected bool
 }
 
 type Task struct {
@@ -84,6 +86,20 @@ func (c *Client) Guests(ctx context.Context, node string) ([]Guest, error) {
 		}
 	}
 	return guests, nil
+}
+
+func (c *Client) Identity(ctx context.Context, guest int) (string, error) {
+	var listed []struct {
+		VMID number
+		UID  string
+	}
+	err := c.get(ctx, "/cluster/resources", url.Values{"type": {"vm"}}, &listed)
+	for _, item := range listed {
+		if int(item.VMID) == guest {
+			return item.UID, err
+		}
+	}
+	return "", err
 }
 
 func (c *Client) CanSnapshot(ctx context.Context, node string, container int) (bool, error) {
@@ -143,24 +159,38 @@ func (c *Client) Archives(ctx context.Context, node, storage string, guest int) 
 		query.Set("vmid", strconv.Itoa(guest))
 	}
 	var listed []struct {
-		VolID       string
-		Size, CTime number
+		VolID, Notes           string
+		Size, CTime, Protected number
 	}
 	err := c.get(ctx, onNode(node, "storage", storage, "content"), query, &listed)
 	var archives []Archive
 	for _, item := range listed {
-		archives = append(archives, Archive{item.VolID, path.Base(item.VolID), int64(item.Size), int64(item.CTime)})
+		archives = append(archives, Archive{
+			Volume:    item.VolID,
+			Name:      path.Base(item.VolID),
+			Size:      int64(item.Size),
+			Created:   int64(item.CTime),
+			Note:      item.Notes,
+			Protected: item.Protected == 1,
+		})
 	}
 	return archives, err
 }
 
-func (c *Client) StartBackup(ctx context.Context, node, storage string, guest int) (string, error) {
+func (c *Client) DeleteArchive(ctx context.Context, node, storage, volume string) (string, error) {
+	var task string
+	err := c.send(ctx, http.MethodDelete, onNode(node, "storage", storage, "content", volume)+"?delay=30", nil, &task)
+	return task, err
+}
+
+func (c *Client) StartBackup(ctx context.Context, node, storage string, guest int, note string) (string, error) {
 	form := url.Values{
-		"vmid":     {strconv.Itoa(guest)},
-		"storage":  {storage},
-		"mode":     {"snapshot"},
-		"compress": {"zstd"},
-		"remove":   {"0"},
+		"vmid":           {strconv.Itoa(guest)},
+		"storage":        {storage},
+		"mode":           {"snapshot"},
+		"compress":       {"zstd"},
+		"remove":         {"0"},
+		"notes-template": {note},
 	}
 	var task string
 	if err := c.send(ctx, http.MethodPost, onNode(node, "vzdump"), form, &task); err != nil {

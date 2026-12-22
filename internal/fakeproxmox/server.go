@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,7 +36,10 @@ type Server struct {
 	failures  map[string][]int
 	backups   []url.Values
 	archives  []Object
+	written   int
+	deletions []string
 	onBackup  func(*Server, int)
+	onDelete  func()
 	polls     int
 	PollsLeft int
 	Result    string
@@ -61,11 +65,14 @@ func New(t *testing.T) *Server {
 				{"storage": Storage, "type": "dir", "content": "backup", "active": 1, "enabled": 1, "avail": 1 << 40},
 			},
 			"/nodes/pve/vzdump/defaults?storage=offsite-dump": Object{"prune-backups": "keep-all=1"},
-			"/access/permissions":                             Object{"/vms": granted, "/storage/offsite-dump": Object{"Datastore.AllocateSpace": 1}},
-			"/access/permissions?path=/storage/offsite-dump":  Object{"/storage/offsite-dump": Object{"Datastore.AllocateSpace": 1}},
-			"/access/permissions?path=/vms/101":               Object{"/vms/101": granted},
-			"/access/permissions?path=/vms/102":               Object{"/vms/102": granted},
-			"/access/permissions?path=/vms/103":               Object{"/vms/103": granted},
+			"/cluster/resources?type=vm": []Object{
+				{"vmid": 101, "uid": "aaaaaaaaaaaaaaaaaaaa"}, {"vmid": 102, "uid": "bbbbbbbbbbbbbbbbbbbb"}, {"vmid": 103},
+			},
+			"/access/permissions":                            Object{"/vms": granted, "/storage/offsite-dump": Object{"Datastore.AllocateSpace": 1}},
+			"/access/permissions?path=/storage/offsite-dump": Object{"/storage/offsite-dump": Object{"Datastore.AllocateSpace": 1}},
+			"/access/permissions?path=/vms/101":              Object{"/vms/101": granted},
+			"/access/permissions?path=/vms/102":              Object{"/vms/102": granted},
+			"/access/permissions?path=/vms/103":              Object{"/vms/103": granted},
 		},
 	}
 	s.Server = httptest.NewTLSServer(http.HandlerFunc(s.serve))
@@ -106,10 +113,41 @@ func (s *Server) OnBackup(action func(*Server, int)) {
 	s.onBackup = action
 }
 
+func (s *Server) OnDelete(action func()) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	s.onDelete = action
+}
+
 func (s *Server) Backups() []url.Values {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 	return s.backups
+}
+
+func (s *Server) Deletions() []string {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	return s.deletions
+}
+
+func (s *Server) Archives() []Object {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	return slices.Clone(s.archives)
+}
+
+func (s *Server) delete(volume string) bool {
+	position := slices.IndexFunc(s.archives, func(archive Object) bool { return archive["volid"] == volume })
+	if position < 0 {
+		return false
+	}
+	if err := os.Remove(filepath.Join(s.Folder, filepath.Base(volume))); err != nil {
+		panic(err)
+	}
+	s.archives = slices.Delete(s.archives, position, position+1)
+	s.deletions = append(s.deletions, filepath.Base(volume))
+	return true
 }
 
 func (s *Server) Write(guest int, content []byte) string {
@@ -121,8 +159,9 @@ func (s *Server) WriteRaw(guest int, data []byte) string {
 	if guest == 101 {
 		kind, extension = "qemu", "vma"
 	}
-	created := 1798000000 + len(s.archives)
-	name := fmt.Sprintf("vzdump-%s-%d-2026_12_22-02_00_%02d.%s.zst", kind, guest, len(s.archives), extension)
+	created := 1798000000 + s.written
+	name := fmt.Sprintf("vzdump-%s-%d-2026_12_22-02_%02d_%02d.%s.zst", kind, guest, s.written/60, s.written%60, extension)
+	s.written++
 	if err := os.WriteFile(filepath.Join(s.Folder, name), data, 0o600); err != nil {
 		panic(err)
 	}
@@ -178,7 +217,11 @@ func (s *Server) serve(w http.ResponseWriter, request *http.Request) {
 		if s.polls == 0 {
 			s.polls--
 			guest, _ := strconv.Atoi(s.backups[len(s.backups)-1].Get("vmid"))
+			before := len(s.archives)
 			s.onBackup(s, guest)
+			for _, archive := range s.archives[before:] {
+				archive["notes"] = s.backups[len(s.backups)-1].Get("notes-template")
+			}
 		}
 		answer = Object{"status": "stopped", "exitstatus": s.Result}
 	case path == "/nodes/pve/tasks/"+task+"/log?limit=50000":
@@ -187,6 +230,15 @@ func (s *Server) serve(w http.ResponseWriter, request *http.Request) {
 			lines = append(lines, Object{"n": index + 1, "t": line})
 		}
 		answer = lines
+	case strings.HasSuffix(path, "?delay=30") && request.Method == http.MethodDelete:
+		volume := strings.TrimPrefix(strings.TrimSuffix(path, "?delay=30"), "/nodes/pve/storage/offsite-dump/content/")
+		if !s.delete(volume) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if s.onDelete != nil {
+			s.onDelete()
+		}
 	default:
 		w.WriteHeader(http.StatusNotImplemented)
 		return
