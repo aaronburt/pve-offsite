@@ -1,0 +1,11 @@
+[proxmox]
+url = "https://192.0.2.10:8006"
+token_id = "offsite@pve!backup"
+token_secret_file = "/run/secrets/pve_token"
+fingerprint = "00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF"
+
+[backup]
+storage = "offsite-dump"
+
+[destination]
+remote = "encrypted:"
