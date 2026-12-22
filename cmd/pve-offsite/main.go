@@ -1,14 +1,20 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"slices"
+	"strconv"
+	"syscall"
 
 	"golang.org/x/term"
 
+	"github.com/aaronburt/pve-offsite/internal/backup"
 	"github.com/aaronburt/pve-offsite/internal/config"
 	"github.com/aaronburt/pve-offsite/internal/setup"
 )
@@ -17,7 +23,10 @@ const usage = `Usage:
   pve-offsite                                 print the version
   pve-offsite setup                           answer questions to create the configuration
   pve-offsite print-config                    print a config.toml to edit, with every default
-  pve-offsite check-config [--config <path>]  check the configuration
+  pve-offsite check-config [--config <path>] [--offline]
+                                              check the configuration, and Proxmox unless offline
+  pve-offsite backup [--config <path>] <id>...
+                                              back up these guests to the Proxmox storage only
 `
 
 const configFolder = "/config"
@@ -40,24 +49,46 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stdout, config.Starter)
 		return 0
 	}
-	if args[0] != "check-config" {
+	if args[0] != "check-config" && args[0] != "backup" {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
-	flags := flag.NewFlagSet("check-config", flag.ContinueOnError)
+	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() { fmt.Fprint(stderr, usage) }
 	path := flags.String("config", configFolder+"/config.toml", "")
+	offline := false
+	if args[0] == "check-config" {
+		flags.BoolVar(&offline, "offline", false, "")
+	}
 	if err := flags.Parse(args[1:]); errors.Is(err, flag.ErrHelp) {
 		return 0
 	} else if err != nil {
 		return 2
 	}
-	if flags.NArg() > 0 {
+	ids, err := guestIDs(flags.Args())
+	if err != nil || (args[0] == "backup") != (len(ids) > 0) {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
-	return checkConfig(*path, stdout, stderr)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if args[0] == "backup" {
+		return runBackup(ctx, *path, ids, stdout, stderr)
+	}
+	return checkConfig(ctx, *path, offline, stdout, stderr)
+}
+
+func guestIDs(args []string) ([]int, error) {
+	var ids []int
+	for _, arg := range args {
+		id, err := strconv.Atoi(arg)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 func runSetup(stdout, stderr io.Writer) int {
@@ -74,27 +105,76 @@ func runSetup(stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "\n%s\n", err)
 		return 1
 	}
-	return checkConfig(configFolder+"/config.toml", stdout, stderr)
+	return checkConfig(context.Background(), configFolder+"/config.toml", false, stdout, stderr)
 }
 
-func checkConfig(path string, stdout, stderr io.Writer) int {
+func checkConfig(ctx context.Context, path string, offline bool, stdout, stderr io.Writer) int {
 	loaded, err := config.Load(path)
-	var problems config.Problems
-	if errors.As(err, &problems) {
-		fmt.Fprintf(stderr, "Problems found in %s: %d\n", path, len(problems))
-		for _, problem := range problems {
-			fmt.Fprintln(stderr, "- "+problem)
-		}
-		return 1
-	}
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
+		return report(path, err, stderr)
 	}
-	for _, warning := range loaded.Warnings() {
+	warn(loaded.Warnings(), stdout)
+	fmt.Fprintln(stdout, path+" and its rclone.conf are valid.")
+	if offline {
+		fmt.Fprintln(stdout, "Proxmox, the offsite storage and the webhook were not contacted.")
+		return 0
+	}
+	runner, err := backup.Prepare(ctx, loaded)
+	if err != nil {
+		return report("Proxmox", err, stderr)
+	}
+	warn(runner.Warnings, stdout)
+	fmt.Fprintf(stdout, "Proxmox is ready. Guests to back up on node %s: %d\n", runner.Node, len(runner.Guests))
+	fmt.Fprintln(stdout, "The offsite storage and the webhook were not contacted.")
+	return 0
+}
+
+func runBackup(ctx context.Context, path string, ids []int, stdout, stderr io.Writer) int {
+	loaded, err := config.Load(path)
+	if err != nil {
+		return report(path, err, stderr)
+	}
+	runner, err := backup.Prepare(ctx, loaded)
+	if err != nil {
+		return report("Proxmox", err, stderr)
+	}
+	code := 0
+	for _, id := range ids {
+		position := slices.IndexFunc(runner.Guests, func(guest backup.Guest) bool { return guest.ID == id })
+		if position < 0 {
+			fmt.Fprintf(stderr, "Guest %d: not backed up, because the configuration does not include it\n", id)
+			code = 1
+			continue
+		}
+		fmt.Fprintf(stdout, "Guest %d: backing up\n", id)
+		archive, err := runner.Backup(ctx, runner.Guests[position])
+		if err != nil {
+			fmt.Fprintf(stderr, "Guest %d: no checked backup: %s\n", id, err)
+			code = 1
+			continue
+		}
+		for _, note := range archive.Notes {
+			fmt.Fprintf(stdout, "Guest %d: Proxmox noted: %s\n", id, note)
+		}
+		fmt.Fprintf(stdout, "Guest %d: local copy checked, not offsite: %s (%d bytes, SHA-256 %s)\n", id, archive.Path, archive.Size, archive.SHA256)
+	}
+	return code
+}
+
+func warn(warnings []string, stdout io.Writer) {
+	for _, warning := range warnings {
 		fmt.Fprintln(stdout, "Warning: "+warning)
 	}
-	fmt.Fprintln(stdout, path+" and its rclone.conf are valid.")
-	fmt.Fprintln(stdout, "Proxmox, the offsite storage and the webhook were not contacted.")
-	return 0
+}
+
+func report(subject string, err error, stderr io.Writer) int {
+	var problems config.Problems
+	if !errors.As(err, &problems) {
+		problems = config.Problems{err.Error()}
+	}
+	fmt.Fprintf(stderr, "Problems found in %s: %d\n", subject, len(problems))
+	for _, problem := range problems {
+		fmt.Fprintln(stderr, "- "+problem)
+	}
+	return 1
 }

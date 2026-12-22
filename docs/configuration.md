@@ -77,6 +77,16 @@ password2 = ...
 
 The container runs as user `65532`. It must be able to read the config, the secret files and the backup folder, and to write to the state folder. Use `--config <path>` for a config file somewhere else.
 
+If the files are valid, `check-config` then reads from Proxmox and changes nothing there. It rejects:
+
+- A certificate that doesn't match, or a token that is refused.
+- A token without the rights it needs, or with any beyond [the ones it should have](proxmox.md#2-make-a-limited-api-token). Read-only rights ending in `.Audit` are allowed.
+- A backup storage that is offline, deletes old backups by itself, or can also hold guest disks.
+- A `backup.path` where a backup that Proxmox lists is missing or has another size.
+- A guest in `config.toml` that isn't on the node.
+
+It warns about containers that would be skipped because they can't be snapshotted. Add `--offline` to check only the files.
+
 ## Settings
 
 | Setting | Default | What it does | Accepted values |
@@ -169,8 +179,13 @@ Use an `https` address if the webhook is outside your own network, because `http
 
 ## Known limits
 
-- `check-config` does not contact anything yet. It can't tell whether the Proxmox token works, a guest exists, the encryption passwords are right or the webhook answers.
-- It writes and deletes one empty file in the state folder to prove the folder is writable.
+- `check-config` does not contact the offsite storage or the webhook yet. It can't tell whether the encryption passwords are right or the webhook answers.
+- `guests = "all"` means every guest the token can see. A guest hidden from the token is not backed up, and nothing can warn about it.
+- While the backup storage is empty, `check-config` can't confirm that `backup.path` is its folder. It warns, and the first backup settles it.
+- The local check proves that an archive is undamaged and is the kind Proxmox writes. It does not prove that the guest would restore.
+- Disks and mount points that Proxmox leaves out, such as bind mounts, are not in the backup. `backup` repeats what Proxmox logged about them.
+- There is no time limit on a backup that Proxmox reports as still running. If the service is stopped, Proxmox finishes the backup by itself.
+- `check-config` writes and deletes one empty file in the state folder to prove the folder is writable.
 - `setup` covers S3 with an access key and Google Drive with a browser sign-in. For anything else, such as a service account, make `rclone.conf` by hand.
 - rclone shows the storage keys as you type them during `setup`.
 - An `rclone.conf` locked with its own password is not supported.

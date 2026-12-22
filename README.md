@@ -8,7 +8,7 @@
 Send your VMs and containers to S3 or Google Drive, encrypted before they leave your network.
 
 > [!WARNING]
-> **It can't make backups yet.** Today you can create your configuration and check it. Backups come next.
+> **It can't send backups offsite yet.** Today you can create your configuration, check it against your Proxmox host, and [try a local backup](docs/proxmox.md#5-try-one-backup). Uploads come next.
 
 ## Before you start
 
@@ -43,14 +43,14 @@ That's it. Setup checks your answers as you go and tells you if anything is wron
 Edit `config/config.toml`, then check it:
 
 ```sh
-docker run --rm --read-only --cap-drop ALL --network none \
+docker run --rm --read-only --cap-drop ALL \
   -v ./config:/config:ro \
   -v ./state:/state \
   -v /mnt/pve-backups:/backups:ro \
   ghcr.io/aaronburt/pve-offsite:latest check-config
 ```
 
-It lists every mistake with its line number. To see every setting you can use, run:
+It lists every mistake with its line number, then checks your Proxmox host without changing anything. To see every setting you can use, run:
 
 ```sh
 docker run --rm ghcr.io/aaronburt/pve-offsite:latest print-config
@@ -58,7 +58,7 @@ docker run --rm ghcr.io/aaronburt/pve-offsite:latest print-config
 
 ## Good to know
 
-- Checking doesn't contact Proxmox, your storage or your webhook yet, so a wrong password isn't noticed.
+- Checking doesn't contact your offsite storage or your webhook yet, so a wrong password there isn't noticed.
 - Backups go to one place, either S3 or Google Drive.
 - It won't restore backups for you, back up the Proxmox host itself, or work with clusters.
 
