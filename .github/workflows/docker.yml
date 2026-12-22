@@ -68,7 +68,7 @@ jobs:
             -v "$RUNNER_TEMP/config:/config:ro" \
             -v "$RUNNER_TEMP/backups:/backups:ro" \
             --tmpfs /state:uid=65532,gid=65532,mode=0700 \
-            pve-offsite:test check-config
+            pve-offsite:test check-config --offline
 
   publish:
     needs: [test, build]

@@ -1,10 +1,14 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aaronburt/pve-offsite/internal/fakeproxmox"
 )
 
 func example(t *testing.T) (string, string) {
@@ -33,6 +37,22 @@ func TestRun(t *testing.T) {
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	server := fakeproxmox.New(t)
+	server.PollsLeft = 0
+	digest := sha256.Sum256(server.Certificate().Raw)
+	live := path + ".live"
+	reachable := strings.NewReplacer(
+		"https://192.0.2.10:8006", server.URL,
+		"00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF", strings.ReplaceAll(fmt.Sprintf("% X", digest), " ", ":"),
+		"path = \""+filepath.Dir(path)+"\"\n\n[destination]", "path = \""+server.Folder+"\"\n\n[destination]",
+	).Replace(text)
+	if err := os.WriteFile(live, []byte(reachable), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wrong := path + ".wrong"
+	if err := os.WriteFile(wrong, []byte(strings.Replace(text, "192.0.2.10:8006", "127.0.0.1:1", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	broken := path + ".broken"
 	if err := os.WriteFile(broken, []byte(strings.Replace(text, "offsite-dump", "a b", 1)), 0o600); err != nil {
 		t.Fatal(err)
@@ -49,13 +69,21 @@ func TestRun(t *testing.T) {
 		stdout, stderr string
 	}{
 		{nil, 0, "pve-offsite dev\n", ""},
-		{[]string{"check-config", "--config", path}, 0, path + " and its rclone.conf are valid.", ""},
+		{[]string{"check-config", "--offline", "--config", path}, 0, path + " and its rclone.conf are valid.", ""},
+		{[]string{"check-config", "--config", live}, 0, "Proxmox is ready. Guests to back up on node pve: 3", ""},
+		{[]string{"check-config", "--config", wrong}, 1, "are valid.", "Problems found in Proxmox: 1\n- Proxmox can't be reached"},
 		{[]string{"check-config", "--config", broken}, 1, "", "Problems found in " + broken + ": 1\n- line 8: backup.storage"},
 		{[]string{"check-config", "--config", path + ".absent"}, 1, "", "the config file can't be read"},
 		{[]string{"check-config", "--help"}, 0, "", "Usage:"},
 		{[]string{"check-config", "--other"}, 2, "", "Usage:"},
 		{[]string{"check-config", path}, 2, "", "Usage:"},
 		{[]string{"backup"}, 2, "", "Usage:"},
+		{[]string{"backup", "all"}, 2, "", "Usage:"},
+		{[]string{"backup", "--offline", "101"}, 2, "", "Usage:"},
+		{[]string{"backup", "--config", broken, "101"}, 1, "", "Problems found in " + broken},
+		{[]string{"backup", "--config", wrong, "101"}, 1, "", "Problems found in Proxmox: 1"},
+		{[]string{"backup", "--config", live, "101"}, 0, "Guest 101: local copy checked, not offsite: " + server.Folder, ""},
+		{[]string{"backup", "--config", live, "103", "999"}, 1, "Guest 103: backing up", "Guest 103: no checked backup: skipped"},
 		{[]string{"print-config"}, 0, "[proxmox]\nurl = ", ""},
 		{[]string{"print-config", "extra"}, 2, "", "Usage:"},
 		{[]string{"setup"}, 2, "", "add -it after docker run"},

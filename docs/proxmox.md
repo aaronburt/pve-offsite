@@ -62,3 +62,22 @@ openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -fingerprint -sha256
 If you installed your own certificate, use `pveproxy-ssl.pem` instead.
 
 Next: [set up pve-offsite](../README.md#set-it-up).
+
+## 5. Try one backup
+
+After setup, back up one guest by its ID, such as `101`. Pick one you can afford to lose:
+
+```sh
+docker run --rm --read-only --cap-drop ALL \
+  -v ./config:/config:ro \
+  -v ./state:/state \
+  -v /mnt/pve-backups:/backups:ro \
+  ghcr.io/aaronburt/pve-offsite:latest backup 101
+```
+
+Proxmox makes a snapshot backup, then the whole archive is read back to check it. The archive stays on the backup storage and **is not sent offsite**. Nothing deletes it yet, so remove test backups yourself in the Proxmox web interface.
+
+The backup is refused if:
+
+- it would pause a container that you haven't given `allow_suspend`. This also applies while that container is stopped, because it could be started in the meantime.
+- the storage has less free space than the guest's last backup took.

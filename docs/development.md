@@ -4,6 +4,8 @@
 go test ./...
 ```
 
+The tests never contact a real host. They use the small stand-in for the Proxmox API in `internal/fakeproxmox`.
+
 The code has no comments, and a test fails if any are added to Go, YAML, TOML, shell, rclone config or Docker files. Directives such as `//go:embed` are allowed. `go.mod` is left out because Go writes its own markers there.
 
 ## Docker image
