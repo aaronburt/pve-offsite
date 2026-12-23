@@ -41,7 +41,7 @@ type world struct {
 func newWorld(t *testing.T, extra string) *world {
 	t.Helper()
 	localrclone.Program(t)
-	w := &world{server: fakeproxmox.New(t), stored: t.TempDir(), clock: time.Now().UTC().Truncate(24 * time.Hour).Add(12 * time.Hour)}
+	w := &world{server: fakeproxmox.New(t), stored: t.TempDir(), clock: time.Date(2027, 1, 4, 12, 0, 0, 0, time.UTC)}
 	w.server.PollsLeft = 0
 	w.rclone = localrclone.Config(t, w.stored, localrclone.Password)
 	receiver := httptest.NewServer(http.HandlerFunc(w.receive))
