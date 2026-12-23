@@ -18,13 +18,14 @@ import (
 
 const (
 	memoryFolder = "/dev/shm"
-	notFound     = 3
+	noFolder     = 3
+	noFile       = 4
 )
 
 var (
 	errMissing = errors.New("it is not there")
 	failure    = regexp.MustCompile(`(?m)^\S+ \S+ (?:ERROR|CRITICAL) *: (.+)$`)
-	summary    = regexp.MustCompile(`^(Attempt \d|Can't retry)`)
+	summary    = regexp.MustCompile(`^(?:Attempt \S+ failed with \d+ errors and: |Can't retry)`)
 )
 
 func privateCopy(path string) (string, error) {
@@ -62,7 +63,7 @@ func (s *Store) rclone(ctx context.Context, output io.Writer, args ...string) er
 		return fmt.Errorf("rclone was stopped: %w", ctx.Err())
 	}
 	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == notFound {
+	if errors.As(err, &exit) && (exit.ExitCode() == noFolder || exit.ExitCode() == noFile) {
 		return errMissing
 	}
 	return fmt.Errorf("rclone %s failed: %s", args[0], reason(log.String(), err))
@@ -74,6 +75,9 @@ func reason(log string, err error) string {
 		if !summary.MatchString(line[1]) {
 			return line[1]
 		}
+	}
+	if len(found) > 0 {
+		return summary.ReplaceAllString(found[len(found)-1][1], "")
 	}
 	return err.Error()
 }

@@ -245,7 +245,7 @@ func TestBackup(t *testing.T) {
 			t.Errorf("got the notes %q", archive.Notes)
 		}
 	}
-	want := url.Values{"vmid": {"101"}, "storage": {"offsite-dump"}, "mode": {"snapshot"}, "compress": {"zstd"}, "remove": {"0"}}
+	want := url.Values{"vmid": {"101"}, "storage": {"offsite-dump"}, "mode": {"snapshot"}, "compress": {"zstd"}, "remove": {"0"}, "notes-template": {"pve-offsite aaaaaaaaaaaaaaaaaaaa"}}
 	if sent := server.Backups(); len(sent) != 2 || !reflect.DeepEqual(sent[0], want) {
 		t.Errorf("sent %v", sent)
 	}
@@ -385,4 +385,44 @@ func TestBackupReportsAnUncertainStart(t *testing.T) {
 	server.Answer("/nodes/pve/vzdump", func() {})
 	_, err := runner.Backup(t.Context(), runner.guest(101))
 	expect(t, err, "it may be running anyway")
+}
+
+func TestDelete(t *testing.T) {
+	server := fakeproxmox.New(t)
+	manual := server.Write(101, fakeproxmox.Content(101))
+	runner := ready(t, server, "")
+	for range 3 {
+		if _, err := runner.Backup(t.Context(), runner.guest(101)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server.Archives()[1]["protected"] = 1
+	locals, err := runner.Locals(t.Context(), 101)
+	if err != nil || len(locals) != 2 || locals[0].created < locals[1].created || locals[0].Identity != "aaaaaaaaaaaaaaaaaaaa" {
+		t.Fatalf("found %+v: %v", locals, err)
+	}
+	if err := runner.Delete(t.Context(), locals[1]); err != nil {
+		t.Fatal(err)
+	}
+	if got := server.Deletions(); !slices.Equal(got, []string{locals[1].Name}) || got[0] == manual {
+		t.Errorf("deleted %q", got)
+	}
+	expect(t, runner.Delete(t.Context(), locals[1]), "Proxmox answered 500")
+
+	task := "UPID:pve:0000A1B2:00C3D4E5:6766F0A0:imgdel:101:offsite@pve!backup:"
+	server.Answer("/nodes/pve/storage/offsite-dump/content/"+locals[0].volume+"?delay=30", task)
+	server.Answer("/nodes/pve/tasks/"+task+"/status", object{"status": "stopped", "exitstatus": "removing archive failed"})
+	expect(t, runner.Delete(t.Context(), locals[0]), "deleting it failed in Proxmox: removing archive failed")
+}
+
+func TestRefreshToleratesMissingGuests(t *testing.T) {
+	server := fakeproxmox.New(t)
+	settings := settings(t, server, "guests = [101, 999]")
+	runner, err := Refresh(t.Context(), settings)
+	if err != nil || len(runner.Guests) != 1 || !strings.Contains(strings.Join(runner.Warnings, "\n"), "backup.guests names guest 999") {
+		t.Errorf("got %+v: %v", runner, err)
+	}
+	server.Answer("/access/permissions?path=/vms/101", object{})
+	_, err = Refresh(t.Context(), settings)
+	expect(t, err, "the token needs VM.Audit on /vms/101")
 }

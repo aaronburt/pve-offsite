@@ -44,7 +44,7 @@ func (m *meter) Read(buffer []byte) (int, error) {
 	return count, err
 }
 
-func inspect(ctx context.Context, path string, size int64, kind string) (string, error) {
+func examine(ctx context.Context, path string, size int64, kind string) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return "", err

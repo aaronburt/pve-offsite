@@ -82,6 +82,16 @@ jobs:
             --tmpfs /state:uid=65532,gid=65532,mode=0700 \
             pve-offsite:test check-config 2>&1 | tee "$RUNNER_TEMP/output" || true
           grep "rclone lsf failed" "$RUNNER_TEMP/output"
+      - name: Start and stop the service locked down
+        run: |
+          docker run -d --name service --read-only --cap-drop ALL --network none \
+            -v "$RUNNER_TEMP/config:/config:ro" \
+            -v "$RUNNER_TEMP/backups:/backups:ro" \
+            --tmpfs /state:uid=65532,gid=65532,mode=0700 \
+            pve-offsite:test run
+          timeout 300 sh -c 'until docker logs service 2>&1 | grep "Backups are not running"; do sleep 1; done'
+          docker stop service
+          test "$(docker inspect --format '{{.State.ExitCode}}' service)" = 0
 
   publish:
     needs: [test, build]

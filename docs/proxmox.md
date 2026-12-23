@@ -28,7 +28,7 @@ pveum acl modify /storage/offsite-dump --users offsite@pve --tokens 'offsite@pve
 
 The fourth command shows the token secret **once**. Setup asks for it, along with the token ID `offsite@pve!backup`.
 
-The token can't change guests or manage the host. If it leaked, someone could still delete these backups, or start a backup that shuts a guest down for a while.
+The token can't change guests or manage the host. The service also uses it to delete its own old local backups, because the shared folder below is read-only. If it leaked, someone could delete these backups, or start a backup that shuts a guest down for a while.
 
 ## 3. Share the backup folder
 
@@ -77,7 +77,7 @@ docker run --rm --read-only --cap-drop ALL \
 
 Proxmox makes a snapshot backup, then the whole archive is read back to check it. It is then encrypted, uploaded and [checked again](offsite.md).
 
-Nothing deletes old backups yet, on either side. Remove test backups yourself.
+`backup` deletes nothing. Once you start the service with `run`, it treats these backups as its own and [cleans up old ones](offsite.md#cleaning-up).
 
 The backup is refused if:
 

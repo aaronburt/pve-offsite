@@ -1,13 +1,19 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/aaronburt/pve-offsite/internal/config"
 	"github.com/aaronburt/pve-offsite/internal/fakeproxmox"
 	"github.com/aaronburt/pve-offsite/internal/localrclone"
 )
@@ -71,6 +77,14 @@ func TestRun(t *testing.T) {
 	if err := os.WriteFile(wrong, []byte(strings.Replace(text, "192.0.2.10:8006", "127.0.0.1:1", 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	answer := http.StatusOK
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(answer) }))
+	defer receiver.Close()
+	t.Setenv("TEST_WEBHOOK", receiver.URL)
+	reporting := path + ".reporting"
+	if err := os.WriteFile(reporting, []byte(reachable+"\n[webhook]\nurl = \"${TEST_WEBHOOK}\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	broken := path + ".broken"
 	if err := os.WriteFile(broken, []byte(strings.Replace(text, "offsite-dump", "a b", 1)), 0o600); err != nil {
 		t.Fatal(err)
@@ -89,6 +103,9 @@ func TestRun(t *testing.T) {
 		{nil, 0, "pve-offsite dev\n", ""},
 		{[]string{"check-config", "--offline", "--config", path}, 0, path + " and its rclone.conf are valid.", ""},
 		{[]string{"check-config", "--config", live}, 0, "Proxmox is ready. Guests to back up on node pve: 3\nThe offsite storage is ready.", ""},
+		{[]string{"check-config", "--config", reporting}, 0, "The webhook accepted a test report.", ""},
+		{[]string{"run", "101"}, 2, "", "Usage:"},
+		{[]string{"run", "--config", broken}, 1, "", "Problems found in " + broken},
 		{[]string{"check-config", "--config", wrong}, 1, "are valid.", "Problems found in Proxmox: 1\n- Proxmox can't be reached"},
 		{[]string{"check-config", "--config", broken}, 1, "", "Problems found in " + broken + ": 1\n- line 8: backup.storage"},
 		{[]string{"check-config", "--config", path + ".absent"}, 1, "", "the config file can't be read"},
@@ -120,6 +137,11 @@ func TestRun(t *testing.T) {
 			t.Errorf("%q used the wrong output\nstdout: %s\nstderr: %s", test.args, &stdout, &stderr)
 		}
 	}
+	var checked strings.Builder
+	answer = http.StatusForbidden
+	if code := run([]string{"check-config", "--config", reporting}, io.Discard, &checked); code != 1 || !strings.Contains(checked.String(), "Problems found in the webhook: 1\n- the webhook answered 403 Forbidden") {
+		t.Errorf("returned %d\nstderr: %s", code, &checked)
+	}
 	for _, file := range localrclone.Files(t, stored) {
 		if err := os.Truncate(file, 100); err != nil {
 			t.Fatal(err)
@@ -141,6 +163,24 @@ func TestRun(t *testing.T) {
 		if code := run(command, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "Problems found in the offsite storage: 1") || strings.Contains(stdout.String(), "backing up") {
 			t.Errorf("%q returned %d\nstdout: %s\nstderr: %s", command, code, &stdout, &stderr)
 		}
+	}
+}
+
+func TestRunStopsWhenAsked(t *testing.T) {
+	path, text := example(t)
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	storeLocally(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	loaded, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout strings.Builder
+	if code := runService(ctx, loaded, nil, &stdout, io.Discard); code != 0 || !strings.Contains(stdout.String(), "there is no [webhook] section") {
+		t.Errorf("returned %d\n%s", code, &stdout)
 	}
 }
 
